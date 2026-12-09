@@ -1,6 +1,7 @@
 import csv
 import json
 import os
+import random
 import shutil
 from argparse import ArgumentParser
 from dataclasses import dataclass
@@ -35,6 +36,8 @@ class ValidationSet:
     corpus: ValidationDataset
     match_query_doc_id: bool = False
     exact_corpus: bool = True
+    split_portion: float = 0.1
+    max_queries: int | None = None
 
     def __post_init__(self):
         if isinstance(self.corpus, dict):
@@ -43,12 +46,19 @@ class ValidationSet:
         if isinstance(self.queries, dict):
             self.queries = ValidationDataset(**self.queries)
 
+        if not 0 < self.split_portion <= 1.0:
+            raise ValueError(
+                f"split_portion must be in (0, 1], got {self.split_portion}"
+            )
+        if self.max_queries is not None and self.max_queries <= 0:
+            raise ValueError(f"max_queries must be positive, got {self.max_queries}")
+
 
 @dataclass
 class ValidationSetGeneratorSettings:
     train_dataset: str
     train_dataset_subset_column: str
-    random_seed: str
+    random_seed: int
     output_dir: str
     cache_dir: str
     validation_sets: list[
@@ -71,6 +81,113 @@ def load_corpus(corpus_set: ValidationDataset) -> Dataset:
     raise ValueError(f"Source not known: {corpus_set.source}")
 
 
+QRELS_FIELDS = ["query-id", "corpus-id", "score"]
+
+
+def load_queries(queries_path: Path) -> list[dict]:
+    with open(queries_path) as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+def write_queries(queries_path: Path, queries: list[dict]):
+    with open(queries_path, "w") as f:
+        f.writelines(json.dumps(q, ensure_ascii=False) + "\n" for q in queries)
+
+
+def read_qrels(qrels_path: Path) -> list[dict]:
+    with open(qrels_path, newline="") as f:
+        return list(csv.DictReader(f, delimiter="\t"))
+
+
+def write_qrels(qrels_path: Path, qrels: list[dict]):
+    with open(qrels_path, "w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=QRELS_FIELDS, delimiter="\t")
+        writer.writeheader()
+        writer.writerows(qrels)
+
+
+def cap_queries(queries: list[dict], max_queries: int | None, seed) -> list[dict]:
+    if max_queries is None or len(queries) <= max_queries:
+        return queries
+    random.Random(seed).shuffle(queries)
+    return queries[:max_queries]
+
+
+def prepare_beir_queries(
+    validation_set: ValidationSet,
+    output_path: Path,
+    seed,
+    beir_cache_dir: str,
+):
+    """Materialize a BEIR dev split, optionally capping the queries and qrels."""
+    materialize(
+        validation_set.queries.name, str(output_path / "queries.jsonl"), split="dev"
+    )
+
+    data_path = beir_data_path(validation_set.queries.name, beir_cache_dir)
+    split = beir_split_for(validation_set.queries.name, "dev")
+    shutil.copy(
+        os.path.join(data_path, "qrels", f"{split}.tsv"),
+        str(output_path / "qrels.tsv"),
+    )
+
+    queries = load_queries(output_path / "queries.jsonl")
+    capped = cap_queries(queries, validation_set.max_queries, seed)
+    if len(capped) == len(queries):
+        return
+
+    keep = {str(q["query_id"]) for q in capped}
+    write_queries(output_path / "queries.jsonl", capped)
+    write_qrels(
+        output_path / "qrels.tsv",
+        [row for row in read_qrels(output_path / "qrels.tsv") if row["query-id"] in keep],
+    )
+
+
+def prepare_train_queries(
+    train_dataset: Dataset,
+    validation_set: ValidationSet,
+    output_path: Path,
+    index_path: Path,
+    corpus: Dataset,
+    subset_column,
+    seed,
+) -> Dataset:
+    """Split held-out dev queries out of train, match qrels, return the new train."""
+    ds_subset: Dataset = train_dataset.filter(
+        lambda x: x[subset_column] == validation_set.queries.name
+    )
+
+    if validation_set.split_portion >= 1.0:
+        dev_set = ds_subset
+    else:
+        dev_set = ds_subset.train_test_split(
+            test_size=validation_set.split_portion,
+            shuffle=True,
+            seed=seed,
+        )["test"]
+
+    if validation_set.max_queries is not None and validation_set.max_queries < len(dev_set):
+        dev_set = dev_set.shuffle(seed=seed).select(
+            range(validation_set.max_queries)
+        )
+
+    dev_queries = set(dev_set["query"])
+    new_train = train_dataset.filter(
+        lambda x: (
+            x[subset_column] != validation_set.queries.name
+            or x["query"] not in dev_queries
+        )
+    )
+
+    queries, qrels = find_matching_passages(
+        corpus, dev_set, index_path, validation_set.match_query_doc_id
+    )
+    write_queries(output_path / "queries.jsonl", queries)
+    write_qrels(output_path / "qrels.tsv", qrels)
+    return new_train
+
+
 def prepare_queries_qrels(
     train_dataset: Dataset,
     validation_set: ValidationSet,
@@ -84,79 +201,30 @@ def prepare_queries_qrels(
     os.makedirs(output_path, exist_ok=True)
 
     if validation_set.queries.source == "beir":
-        # materialize queries, assume dev split is already done for us
-        materialize(
-            validation_set.queries.name, str(output_path / "queries.jsonl"), split="dev"
-        )
-
-        # copy qrels
-        data_path = beir_data_path(validation_set.queries.name, beir_cache_dir)
-        split = beir_split_for(validation_set.queries.name, "dev")
-        qrels_path = os.path.join(data_path, "qrels", f"{split}.tsv")
-        shutil.copy(qrels_path, str(output_path / "qrels.tsv"))
-
+        prepare_beir_queries(validation_set, output_path, seed, beir_cache_dir)
         return train_dataset
 
     if validation_set.queries.source == "train_dataset":
-        ds_subset: Dataset = train_dataset.filter(
-            lambda x: x[subset_column] == validation_set.queries.name
-        )
-        ds_subset_split = ds_subset.train_test_split(
-            test_size=0.1,
-            shuffle=True,
-            seed=seed,  # TODO make a cap on this
-        )
-
-        # Remove new dev queries BY CONTENT, filters out query duplicates
-        dev_queries = set(ds_subset_split["test"]["query"])
-        new_train = train_dataset.filter(
-            lambda x: (
-                x[subset_column] != validation_set.queries.name
-                or x["query"] not in dev_queries
-            )
-        )
-
-        # We have to find the most appropriate document to assign the qrel here
-        dev_set = ds_subset_split["test"]
-
         if corpus is None:
-            if validation_set.corpus is None:
-                raise ValueError(
-                    "Validation set corpus must be passed for matching passage to corpus document"
-                )
             corpus = load_corpus(validation_set.corpus)
-
-        # TODO save queries, but we wait for them to come back in case we want to reassign qrel ids
-        queries, qrels = find_matching_passages(
-            corpus, dev_set, index_path, validation_set.match_query_doc_id
+        return prepare_train_queries(
+            train_dataset,
+            validation_set,
+            output_path,
+            index_path,
+            corpus,
+            subset_column,
+            seed,
         )
-
-        # save queries jsonl
-        with open(output_path / "queries.jsonl", "w") as f:
-            f.writelines([json.dumps(q, ensure_ascii=False) + "\n" for q in queries])
-
-        fieldnames = qrels[0].keys()
-        with open(output_path / "qrels.tsv", "w") as f:
-            writer = csv.DictWriter(f, fieldnames=fieldnames, delimiter="\t")
-            writer.writeheader()
-            writer.writerows(qrels)
-
-        return new_train
 
     raise ValueError("Unknown queries dataset source:", validation_set.queries.source)
-
-
-def load_queries(queries_path: Path) -> list[dict]:
-    with open(queries_path) as f:
-        return [json.loads(line) for line in f if line.strip()]
 
 
 def coerce_approximate_settings(settings) -> ApproximateCorpusSettings:
     raw = settings.approximate_corpus_settings
     if isinstance(raw, ApproximateCorpusSettings):
         return raw
-    raw = dict(raw)
-    return ApproximateCorpusSettings(**raw)
+    return ApproximateCorpusSettings(**dict(raw))
 
 
 if __name__ == "__main__":
@@ -188,10 +256,9 @@ if __name__ == "__main__":
 
         if not validation_set.exact_corpus:
             queries = load_queries(group_dir / "queries.jsonl")
-            gold_docids = set()
-            with open(group_dir / "qrels.tsv", newline="") as f:
-                for row in csv.DictReader(f, delimiter="\t"):
-                    gold_docids.add(str(row["corpus-id"]))
+            gold_docids = {
+                str(row["corpus-id"]) for row in read_qrels(group_dir / "qrels.tsv")
+            }
             corpus = build_approximate_corpus(
                 corpus,
                 queries,
@@ -208,3 +275,8 @@ if __name__ == "__main__":
         if corpus_jsonl.exists():
             corpus_jsonl.unlink()
         corpus.to_json(str(corpus_jsonl), lines=True)
+
+    train_out = output_path / "train"
+    if train_out.exists():
+        shutil.rmtree(train_out)
+    train_dataset.save_to_disk(str(train_out))
