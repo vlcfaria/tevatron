@@ -1,14 +1,14 @@
 """Checkpoint validation on a frozen dev set (DPR/Asyncval-style)
 
 Per group (one dev subset), encode the dev queries and the dev corpus proxy,
-flat-IP search, and score against `<eval_corpus_dir>/<group>.qrels.json` with
+flat-IP search, and score against `<eval_dir>/<group>/qrels.tsv` with
 `tevatron.eval.metrics.score` (full ndcg/map/mrr/recall/precision block).
 
-The expected layout, is, as produced by `tevatron.utils.eval.build_dev_corpus` and `tevatron.utils.eval.sample_dev_queries`:
+The expected layout is produced by `tevatron.utils.eval.generate_dev_splits`:
 
-    <eval_query_dir>/<group>          # save_to_disk tevatron query DatasetDict, 'test' split
-    <eval_corpus_dir>/<group>         # save_to_disk tevatron corpus Dataset (docid/title/text)
-    <eval_corpus_dir>/<group>.qrels.json
+    <eval_dir>/<group>/queries.jsonl   # {"query_id", "query"}
+    <eval_dir>/<group>/corpus.jsonl    # {"docid", "title", "text"}
+    <eval_dir>/<group>/qrels.tsv       # query-id, corpus-id, score
 
 There are two ways to evaluate the models: during training (`sync`) or through a command (`command`), which spawns a command
 in every checkpoint save, enabling asynchronous valuation or more complex approaches such as an sbatch job.
@@ -26,7 +26,7 @@ There is also standalone CLI usage for backfill or pooling approaches, and can b
 
     python -m tevatron.retriever.driver.validate \
         --model_name_or_path output/checkpoint-1000 \
-        --eval_query_dir dev-split/dev --eval_corpus_dir dev-corpus-final \
+        --eval_dir dev-corpus-final \
         --validate_output_dir output/eval \
         --pooling mean --normalize true \
         '--query_prefix=query: ' '--passage_prefix=passage: ' \

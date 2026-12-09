@@ -1,5 +1,6 @@
 """Core checkpoint-validation engine: group discovery, encode/search/score, aggregation."""
 
+import csv
 import json
 import logging
 import os
@@ -22,7 +23,7 @@ def check_validate_args(validate_args: ValidateArguments):
         raise ValueError(f"invalid validate_mode {validate_args.validate_mode!r}")
     missing = [
         name
-        for name in ("eval_query_dir", "eval_corpus_dir", "validate_output_dir")
+        for name in ("eval_dir", "validate_output_dir")
         if getattr(validate_args, name) is None
     ]
     if missing:
@@ -33,43 +34,55 @@ def check_validate_args(validate_args: ValidateArguments):
         raise ValueError("validate_mode=command requires --validate_command")
 
 
-def discover_groups(eval_query_dir: str, eval_corpus_dir: str) -> list[str]:
-    """Groups are query subdirs that also have a corpus dir and qrels file."""
+GROUP_FILES = ("queries.jsonl", "corpus.jsonl", "qrels.tsv")
+
+
+def discover_groups(eval_dir: str) -> list[str]:
+    """Groups are subdirectories of `eval_dir` with queries, corpus and qrels files."""
     groups = []
 
-    for group in sorted(os.listdir(eval_query_dir)):
-        corpus = os.path.join(eval_corpus_dir, group)
-        qrels = os.path.join(eval_corpus_dir, f"{group}.qrels.json")
-        if not os.path.isdir(os.path.join(eval_query_dir, group)):
+    for group in sorted(os.listdir(eval_dir)):
+        group_dir = os.path.join(eval_dir, group)
+        if not os.path.isdir(group_dir):
             continue
-        if not os.path.isdir(corpus) or not os.path.isfile(qrels):
-            logger.warning(
-                "[skip] %s — missing corpus dir or %s.qrels.json", group, group
-            )
+        missing = [f for f in GROUP_FILES if not os.path.isfile(os.path.join(group_dir, f))]
+        if missing:
+            logger.warning("[skip] %s — missing %s", group, ", ".join(missing))
             continue
         groups.append(group)
 
     if not groups:
         raise FileNotFoundError(
-            f"no eval group with corpus+qrels under {eval_query_dir} / {eval_corpus_dir}"
+            f"no eval group with {GROUP_FILES} under {eval_dir}"
         )
 
     return groups
 
 
+def load_qrels(path: str) -> dict:
+    """Read a `qrels.tsv` (`query-id`, `corpus-id`, `score`) into `{qid: {pid: rel}}`."""
+    qrels = {}
+    with open(path, newline="") as f:
+        for row in csv.DictReader(f, delimiter="\t"):
+            qid = str(row["query-id"])
+            qrels.setdefault(qid, {})[str(row["corpus-id"])] = float(row["score"])
+    return qrels
+
+
 def _encode_args(
     data_args: DataArguments,
     validate_args: ValidateArguments,
-    name: str,
+    eval_dir: str,
     group: str,
     is_query: bool,
 ) -> DataArguments:
+    file_name = "queries.jsonl" if is_query else "corpus.jsonl"
     return replace(
         data_args,
-        dataset_name=name,
-        dataset_config=group,
-        dataset_path=None,
-        dataset_split="test" if is_query else "train",
+        dataset_name="json",
+        dataset_config=None,
+        dataset_path=os.path.join(eval_dir, group, file_name),
+        dataset_split="train",
         dataset_number_of_shards=1,
         dataset_shard_index=0,
         encode_is_query=is_query,
@@ -91,7 +104,7 @@ def evaluate_group(
         model,
         tokenizer,
         _encode_args(
-            data_args, validate_args, validate_args.eval_query_dir, group, True
+            data_args, validate_args, validate_args.eval_dir, group, True
         ),
         training_args,
         verbose=validate_args.validate_verbose,
@@ -100,7 +113,7 @@ def evaluate_group(
         model,
         tokenizer,
         _encode_args(
-            data_args, validate_args, validate_args.eval_corpus_dir, group, False
+            data_args, validate_args, validate_args.eval_dir, group, False
         ),
         training_args,
         verbose=validate_args.validate_verbose,
@@ -117,8 +130,7 @@ def evaluate_group(
             str(p_ids[i]): float(s) for s, i in zip(row_scores, row_indices)
         }
 
-    with open(os.path.join(validate_args.eval_corpus_dir, f"{group}.qrels.json")) as f:
-        qrels = json.load(f)
+    qrels = load_qrels(os.path.join(validate_args.eval_dir, group, "qrels.tsv"))
 
     missing = [qid for qid in qrels if qid not in results]
     assert not missing, (
@@ -165,9 +177,7 @@ def evaluate_model(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     blocks, flat = {}, {}
-    for group in discover_groups(
-        validate_args.eval_query_dir, validate_args.eval_corpus_dir
-    ):
+    for group in discover_groups(validate_args.eval_dir):
         logger.info("[validate] %s / %s", name, group)
         metrics = evaluate_group(
             model, tokenizer, data_args, training_args, validate_args, group

@@ -18,7 +18,7 @@ from __future__ import annotations
 import logging
 import os
 from dataclasses import dataclass, field
-from typing import Callable, List
+from typing import Callable, List, Literal
 
 from tevatron.eval.metrics import DEFAULT_K_VALUES, read_ranklist, score
 from tevatron.eval.summary import Aggregate, SummaryLayout, SummaryRow
@@ -89,7 +89,21 @@ def beir_url_and_subdir(dataset: str) -> tuple[str, str]:
     return f"{base}/{dataset}.zip", dataset
 
 
-def beir_split_for(dataset: str) -> str:
+def beir_split_for(
+    dataset: str, split: Literal["dev", "eval"] = "eval"
+) -> str | None:
+    if split == "dev":
+        if dataset in [
+            "dbpedia-entity",
+            "fever",
+            "fiqa",
+            "hotpotqa",
+            "msmarco",
+            "nfcorpus",
+            "quora",
+        ]:
+            return "dev"
+        return None
     return "dev" if dataset == "msmarco" else "test"
 
 

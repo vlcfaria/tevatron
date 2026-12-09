@@ -26,39 +26,27 @@ There are two delivery modes, backed by the same evaluator:
 
 ## Prerequisites: build the dev set
 
-Validation consumes the artifacts built by two utilities. First sample held-out
-queries from a Tevatron-format training dataset:
+Validation consumes the artifacts built by `tevatron.utils.eval.generate_dev_splits`:
 
 ```bash
-HF_DATASETS_OFFLINE=1 python -m tevatron.utils.sample_dev_queries \
-  --dataset_name rlhn/rlhn-100k --dataset_split train \
-  --group_by column --group_column subset \
-  --num_queries 1000 --seed 1234 --output_dir ./dev-split
+python -m tevatron.utils.eval.generate_dev_splits ./eval_setup.json
 ```
 
-Then build a per-group corpus proxy (top-k corpus passages for the dev queries
-plus the dev positives/negatives), which also writes the qrels:
-
-```bash
-python -m tevatron.utils.build_dev_corpus \
-  --model_name_or_path intfloat/e5-base-unsupervised \
-  --query_max_len 512 --passage_max_len 512 --pooling mean --normalize true \
-  '--query_prefix=query: ' '--passage_prefix=passage: ' \
-  --depth 1000 --batch_size 64 --shard_search --gpu_float32 \
-  --dataset_map ./map.json --encoding_cache_dir ./dev-encoding \
-  --output_dir ./dev-corpus-final
-```
-
-Resulting layout (one directory per group):
+For each validation set it writes the raw files for one group. When
+`exact_corpus: false` the corpus is sampled by cascading the configured
+retrievers in order (each fills `docs_per_query` new docs per query, deepening
+until the quota is met), and qrels positives are always included:
 
 ```
-dev-split/dev/<group>                   # save_to_disk DatasetDict, 'test' split
-dev-corpus-final/<group>                # save_to_disk Dataset (docid/title/text)
-dev-corpus-final/<group>.qrels.json     # {query_id: {docid: relevance}}
+<output>/<group>/queries.jsonl          # {"query_id", "query"}
+<output>/<group>/corpus.jsonl           # {"docid", "title", "text"}
+<output>/<group>/qrels.tsv              # query-id, corpus-id, score
 ```
 
-Groups are auto-discovered as entries present in both directories. Groups with a
-missing corpus or qrels are skipped with a warning, so subsets can be built
+Point `--eval_dir <output>`.
+
+Groups are auto-discovered as subdirectories containing all three files. Groups
+missing any of them are skipped with a warning, so subsets can be built
 incrementally. Train queries are sampled *out* of the training set, so do not
 train on the same rows.
 
@@ -70,8 +58,7 @@ Validation is configured by `ValidateArguments`
 | flag | default | meaning |
 |---|---|---|
 | `--validate_mode` | `off` | `off`, `sync`, or `command` |
-| `--eval_query_dir` | `None` (required) | directory of dev query groups |
-| `--eval_corpus_dir` | `None` (required) | directory of dev corpus proxies + `*.qrels.json` |
+| `--eval_dir` | `None` (required) | directory of dev groups (`queries.jsonl`/`corpus.jsonl`/`qrels.tsv`) |
 | `--validate_output_dir` | `None` (required) | metrics output root |
 | `--validate_k_values` | `1 5 10 20 100` | cutoffs for all metric families |
 | `--validate_query_max_len` | training `--query_max_len` | inference query length |
@@ -101,7 +88,7 @@ torchrun --nproc_per_node=8 -m tevatron.retriever.driver.train \
   --query_max_len 32 --passage_max_len 128 \
   --save_steps 1000 --report_to wandb \
   --validate_mode sync \
-  --eval_query_dir dev-split/dev --eval_corpus_dir dev-corpus-final \
+  --eval_dir dev-corpus-final \
   --validate_output_dir runs/qwen-rlhn/eval \
   --validate_query_max_len 64 --validate_passage_max_len 512
 ```
@@ -131,7 +118,7 @@ torchrun --nproc_per_node=8 -m tevatron.retriever.driver.train \
   ... \
   --save_steps 1000 \
   --validate_mode command \
-  --eval_query_dir dev-split/dev --eval_corpus_dir dev-corpus-final \
+  --eval_dir dev-corpus-final \
   --validate_output_dir runs/qwen-rlhn/eval \
   --validate_command 'sbatch eval-ckpt.sbatch {checkpoint}'
 ```
@@ -142,7 +129,7 @@ dedicated GPU; it is just the standalone CLI:
 ```bash
 python -m tevatron.retriever.driver.validate \
   --model_name_or_path "$1" \
-  --eval_query_dir dev-split/dev --eval_corpus_dir dev-corpus-final \
+  --eval_dir dev-corpus-final \
   --validate_output_dir runs/qwen-rlhn/eval \
   --pooling last --normalize true \
   --query_prefix 'query: ' --passage_prefix 'passage: ' \
