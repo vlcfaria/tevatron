@@ -16,6 +16,7 @@ import argparse
 import json
 import logging
 import os
+from typing import Literal
 
 # BEIR archive resolution (URL/subdir, split, data path) is owned by the
 # benchmark registry; reuse it here so there is one source of truth.
@@ -24,10 +25,15 @@ from tevatron.eval.benchmarks import DEFAULT_BEIR_CACHE, beir_data_path, beir_sp
 logger = logging.getLogger(__name__)
 
 
-def materialize(dataset: str, output: str, beir_cache_dir: str = DEFAULT_BEIR_CACHE) -> int:
+def materialize(
+    dataset: str,
+    output: str,
+    beir_cache_dir: str = DEFAULT_BEIR_CACHE,
+    split: Literal["eval", "dev"] = "eval",
+) -> int:
     data_path = beir_data_path(dataset, beir_cache_dir)
 
-    split = beir_split_for(dataset)
+    split = beir_split_for(dataset, split)
     qrels_path = os.path.join(data_path, "qrels", f"{split}.tsv")
     queries_path = os.path.join(data_path, "queries.jsonl")
 

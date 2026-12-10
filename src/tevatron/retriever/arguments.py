@@ -326,13 +326,11 @@ class ValidateArguments:
         },
     )
 
-    eval_query_dir: Optional[str] = field(
+    eval_dir: Optional[str] = field(
         default=None,
-        metadata={"help": "Directory containing evaluation queries + qrels"},
-    )
-
-    eval_corpus_dir: Optional[str] = field(
-        default=None, metadata={"help": "Directory containing evaluation corpus"}
+        metadata={
+            "help": "Directory of evaluation groups (queries.jsonl, corpus.jsonl, qrels.tsv)"
+        },
     )
 
     validate_output_dir: Optional[str] = field(
