@@ -65,7 +65,7 @@ def load_qrels(path: str) -> dict:
     with open(path, newline="") as f:
         for row in csv.DictReader(f, delimiter="\t"):
             qid = str(row["query-id"])
-            qrels.setdefault(qid, {})[str(row["corpus-id"])] = float(row["score"])
+            qrels.setdefault(qid, {})[str(row["corpus-id"])] = int(float(row["score"]))
     return qrels
 
 
