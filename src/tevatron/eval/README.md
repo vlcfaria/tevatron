@@ -11,8 +11,8 @@ entry** — the metric core, scoring backends, and orchestrator are reused uncha
 eval/
   metrics.py      # INVARIANT core: read_ranklist() + score(qrels, results, k_values)
                   #   -> {ndcg, recall, map, mrr, precision}. No benchmark/model knowledge.
-  benchmarks.py   # REGISTRY: BENCHMARKS["beir15"] = Benchmark(datasets, qrels loader,
-                  #   split rule, summary layout). Add a benchmark = add an entry here.
+  benchmarks.py   # REGISTRY: BENCHMARKS["beir15"|"beir18"|"beir19"] = Benchmark(
+                  #   datasets, qrels loader, split rule, summary layout).
   summary.py      # GENERIC rendering: SummaryLayout -> markdown table + aggregate rows.
   run.py          # ORCHESTRATOR CLI: per dataset resolve/rerank a ranklist -> metrics.score
                   #   -> cache JSON -> summary.render. Takes --benchmark (default beir15).
@@ -47,9 +47,11 @@ driver):
   into a table. *Which* datasets collapse into a sub-average (e.g. cqadupstack)
   and how the headline averages compose come from the `SummaryLayout`, not hardcode.
 
-`BEIR-15` = BEIR-13 + msmarco-dev + cqadupstack (averaged over its 12 sub-forums)
-= 15 task units. The registry stores all 26 underlying datasets; cqadupstack
-collapses to one averaged unit in the table.
+`BEIR-15` = 13 core BEIR datasets + msmarco-dev + cqadupstack (averaged over its
+12 sub-forums) = 15 task units. `BEIR-18` replaces msmarco with the 4 private
+datasets (`bioasq`, `robust04`, `signal1m`, `trec-news`); `BEIR-19` = BEIR-15 +
+the 4 private datasets = 19 task units. The registry stores every underlying
+dataset; cqadupstack collapses to one averaged unit in the table.
 
 ## Examples
 

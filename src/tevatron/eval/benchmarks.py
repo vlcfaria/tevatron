@@ -15,6 +15,7 @@ Adding a new benchmark (MTEB, BRIGHT, a private set) = adding one entry to
 
 from __future__ import annotations
 
+import csv
 import logging
 import os
 from dataclasses import dataclass, field
@@ -26,7 +27,7 @@ from tevatron.eval.summary import Aggregate, SummaryLayout, SummaryRow
 logger = logging.getLogger(__name__)
 
 # --------------------------------------------------------------------------- #
-# BEIR-15 task structure (was hardcoded across beir_eval + aggregate + eval_beir15)
+# BEIR task structures (was hardcoded across beir_eval + aggregate + eval_beir15)
 # --------------------------------------------------------------------------- #
 BEIR_13 = [
     "arguana", "climate-fever", "dbpedia-entity", "fever", "fiqa", "hotpotqa",
@@ -39,8 +40,11 @@ CQADUP_SUBS = [
     "cqadupstack-programmers", "cqadupstack-stats", "cqadupstack-tex",
     "cqadupstack-unix", "cqadupstack-webmasters", "cqadupstack-wordpress",
 ]
+PRIVATE_BEIR = ["bioasq", "robust04", "signal1m", "trec-news"]
 # msmarco sits between BEIR-13 and cqadupstack in the 15-task set.
 BEIR_15 = BEIR_13 + ["msmarco"] + CQADUP_SUBS
+BEIR_19 = BEIR_15 + PRIVATE_BEIR
+BEIR_18 = [d for d in BEIR_19 if d != "msmarco"]
 
 DEFAULT_BEIR_CACHE = os.environ.get(
     "BEIR_CACHE_DIR", os.path.expanduser("~/.cache/tevatron/beir_qrels"))
@@ -118,44 +122,76 @@ def beir_data_path(dataset: str, beir_cache_dir: str) -> str:
         if dataset.startswith("cqadupstack-") else archive_root
 
 
-def _beir_load_qrels(dataset: str, beir_cache_dir: str | None) -> dict:
-    from beir.datasets.data_loader import GenericDataLoader
-
-    data_path = beir_data_path(dataset, beir_cache_dir or DEFAULT_BEIR_CACHE)
-    split = beir_split_for(dataset)
-    _, _, qrels = GenericDataLoader(data_folder=data_path).load(split=split)
+def _read_qrels(path: str) -> dict:
+    """Read a BEIR qrels TSV (`query-id`, `corpus-id`, `score`) into {qid: {pid: rel}}."""
+    qrels: dict[str, dict[str, int]] = {}
+    with open(path, newline="") as f:
+        for row in csv.DictReader(f, delimiter="\t"):
+            qid = str(row["query-id"])
+            pid = str(row["corpus-id"])
+            qrels.setdefault(qid, {})[pid] = int(float(row["score"]))
     return qrels
 
 
-def _beir15_summary_layout() -> SummaryLayout:
-    """BEIR-15 table: 13 plain BEIR rows, a collapsed cqadupstack row, an
-    msmarco row, then BEIR-13 and BEIR-15 aggregates.
+def _beir_load_qrels(dataset: str, beir_cache_dir: str | None) -> dict:
+    data_path = beir_data_path(dataset, beir_cache_dir or DEFAULT_BEIR_CACHE)
+    split = beir_split_for(dataset)
+    qrels_path = os.path.join(data_path, "qrels", f"{split}.tsv")
+    return _read_qrels(qrels_path)
 
-    BEIR-15 = BEIR-13 + msmarco-dev + cqadupstack (avg of 12) = 15 task units;
-    cqadupstack contributes a single averaged unit (not 12), matching the
-    MTEB-Retrieval English convention.
+
+def _beir_summary_layout(benchmark: str) -> SummaryLayout:
+    """Summary table for BEIR-15 / BEIR-18 / BEIR-19.
+
+    13 plain BEIR rows + a collapsed cqadupstack row (one averaged unit over
+    its 12 sub-forums), plus msmarco for BEIR-15/19 and the 4 private datasets
+    for BEIR-18/19. BEIR-13 is only the base dataset list, not a reported eval.
     """
+    base_units = [[d] for d in BEIR_13]
+    cq_unit = [list(CQADUP_SUBS)]
+    private_units = [[d] for d in PRIVATE_BEIR]
+
     rows = [SummaryRow(label=d, members=[d]) for d in BEIR_13]
     rows.append(SummaryRow(label="cqadupstack (avg of {n})", members=CQADUP_SUBS,
                            show_if_absent=False))
-    rows.append(SummaryRow(label="msmarco", members=["msmarco"], show_if_absent=False))
-    aggregates = [
-        Aggregate(label="BEIR-13 avg", units=[[d] for d in BEIR_13]),
-        Aggregate(label="BEIR-15 avg (of {n})",
-                  units=[[d] for d in BEIR_13] + [["msmarco"], list(CQADUP_SUBS)]),
-    ]
+    if benchmark in ("beir15", "beir19"):
+        rows.append(SummaryRow(label="msmarco", members=["msmarco"], show_if_absent=False))
+    if benchmark in ("beir18", "beir19"):
+        rows.extend(SummaryRow(label=d, members=[d]) for d in PRIVATE_BEIR)
+
+    aggregates = []
+    if benchmark in ("beir15", "beir19"):
+        aggregates.append(Aggregate(
+            label="BEIR-15 avg (of {n})",
+            units=base_units + [["msmarco"]] + cq_unit,
+        ))
+    if benchmark in ("beir18", "beir19"):
+        aggregates.append(Aggregate(
+            label="BEIR-18 avg (of {n})",
+            units=base_units + cq_unit + private_units,
+        ))
+    if benchmark == "beir19":
+        aggregates.append(Aggregate(
+            label="BEIR-19 avg (of {n})",
+            units=base_units + [["msmarco"]] + cq_unit + private_units,
+        ))
     return SummaryLayout(rows=rows, aggregates=aggregates)
 
 
 BENCHMARKS: dict[str, Benchmark] = {
-    "beir15": Benchmark(
-        name="BEIR-15",
-        datasets=list(BEIR_15),
+    name: Benchmark(
+        name=name.upper().replace("BEIR", "BEIR-"),
+        datasets=list(datasets),
         load_qrels=_beir_load_qrels,
         split_for=beir_split_for,
-        summary_layout=_beir15_summary_layout(),
+        summary_layout=_beir_summary_layout(name),
         default_cache_dir=DEFAULT_BEIR_CACHE,
-    ),
+    )
+    for name, datasets in (
+        ("beir15", BEIR_15),
+        ("beir18", BEIR_18),
+        ("beir19", BEIR_19),
+    )
 }
 
 
@@ -167,6 +203,7 @@ def get_benchmark(name: str) -> Benchmark:
 
 __all__ = [
     "Benchmark", "BENCHMARKS", "get_benchmark",
-    "BEIR_13", "CQADUP_SUBS", "BEIR_15", "DEFAULT_BEIR_CACHE",
+    "BEIR_13", "CQADUP_SUBS", "PRIVATE_BEIR", "BEIR_15", "BEIR_18", "BEIR_19",
+    "DEFAULT_BEIR_CACHE",
     "beir_url_and_subdir", "beir_split_for", "beir_data_path",
 ]

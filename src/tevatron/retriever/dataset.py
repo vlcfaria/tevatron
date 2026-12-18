@@ -308,7 +308,7 @@ class EncodeDataset(Dataset):
             content_video = content.get('query_video', None)
             content_audio = content.get('query_audio', None)
         else:
-            content_id = content['docid']
+            content_id = content.get("docid", content.get("_id"))
             content_text = content.get('text', '')
             if 'title' in content:
                 content_text = content['title'] + ' ' + content_text
