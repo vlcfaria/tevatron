@@ -6,9 +6,11 @@ qrels resolution, and summary layout. Per dataset this script resolves a
 ranklist (or reranks candidates via a scoring-server pool), scores it with the
 invariant `metrics` core, caches the JSON, and renders the table with `summary`.
 
-BEIR-15 = BEIR-13 + MS MARCO dev + CQADupstack (averaged over its 12
-sub-forums), reported as the mean over 15 task scores — the unified headline
-metric for both first-stage retrievers and rerankers.
+Benchmark registry entries: BEIR-15 (`beir15`, default), BEIR-18 (`beir18`,
+BEIR-19 without msmarco), BEIR-19 (`beir19`, BEIR-15 + 4 private datasets).
+BEIR-15 = 13 core BEIR datasets + MS MARCO dev + CQADupstack (averaged over its
+12 sub-forums), reported as the mean over its task scores — the headline metric
+for both first-stage retrievers and rerankers.
 
 The ranklist for each dataset is resolved from a pattern with a `{dataset}`
 placeholder, so the same CLI serves:

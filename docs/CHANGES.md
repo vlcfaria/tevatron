@@ -63,8 +63,10 @@ core, scoring backends, and orchestrator reused unchanged:
 1. **Invariant metrics** (`metrics.py`) — `read_ranklist` + `score(qrels,
    results, k_values)` → NDCG/Recall/MAP/MRR/Precision. No benchmark/model knowledge.
 2. **Benchmark registry** (`benchmarks.py`) — a `Benchmark` carries the dataset
-   list, qrels loader, split convention, and summary layout. `BENCHMARKS["beir15"]`
-   is BEIR-13 + msmarco-dev + cqadupstack (avg of 12) = 15 task units.
+   list, qrels loader, split convention, and summary layout. `BENCHMARKS` holds
+   `beir15` (13 core BEIR datasets + msmarco-dev + cqadupstack = 15 units),
+   `beir18` (BEIR-19 without msmarco) and `beir19` (BEIR-15 + the 4 private
+   datasets `bioasq`/`robust04`/`signal1m`/`trec-news` = 19 units).
 3. **Generic rendering** (`summary.py`) — `SummaryLayout`-driven markdown table;
    which datasets collapse into a sub-average is a benchmark fact, not hardcoded.
 
