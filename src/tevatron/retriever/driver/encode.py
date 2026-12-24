@@ -5,25 +5,23 @@ import sys
 from contextlib import nullcontext
 
 import numpy as np
-from tqdm import tqdm
-
 import torch
-
 from torch.utils.data import DataLoader
-from transformers import AutoTokenizer
+from tqdm import tqdm
 from transformers import (
+    AutoTokenizer,
     HfArgumentParser,
 )
 
 from tevatron.retriever.arguments import (
-    ModelArguments,
     DataArguments,
-    TevatronTrainingArguments as TrainingArguments,
+    ModelArguments,
 )
-from tevatron.retriever.dataset import EncodeDataset
-from tevatron.utils.io import ensure_parent_dir
+from tevatron.retriever.arguments import TevatronTrainingArguments as TrainingArguments
 from tevatron.retriever.collator import EncodeCollator
-from tevatron.retriever.modeling import EncoderOutput, DenseModel
+from tevatron.retriever.dataset import EncodeDataset, LengthSortedBatchSampler
+from tevatron.retriever.modeling import DenseModel, EncoderOutput
+from tevatron.utils.io import ensure_parent_dir
 
 logger = logging.getLogger(__name__)
 
@@ -47,21 +45,48 @@ def encode(
         tokenizer=tokenizer,
     )
 
-    encode_loader = DataLoader(
-        encode_dataset,
-        batch_size=training_args.per_device_eval_batch_size,
-        collate_fn=encode_collator,
-        shuffle=False,
-        drop_last=False,
-        num_workers=training_args.dataloader_num_workers,
-    )
-    encoded = []
+    workers = training_args.dataloader_num_workers
+    if workers > 0:
+        # Fast tokenizers spawn rayon threads internally; one thread pool per
+        # DataLoader worker causes oversubscription when 4 GPUs share a node.
+        os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+
+    pin_memory = torch.cuda.is_available()
+    loader_kwargs = {
+        "collate_fn": encode_collator,
+        "num_workers": workers,
+        "pin_memory": pin_memory,
+        "persistent_workers": workers > 0,
+    }
+    if workers > 0:
+        loader_kwargs["prefetch_factor"] = 2
+
+    if data_args.length_bucketing:
+        batch_sampler = LengthSortedBatchSampler(
+            encode_dataset.text_lengths(),
+            training_args.per_device_eval_batch_size,
+        )
+        encode_loader = DataLoader(
+            encode_dataset,
+            batch_sampler=batch_sampler,
+            **loader_kwargs,
+        )
+    else:
+        encode_loader = DataLoader(
+            encode_dataset,
+            batch_size=training_args.per_device_eval_batch_size,
+            shuffle=False,
+            drop_last=False,
+            **loader_kwargs,
+        )
+
+    encoded = None
     lookup_indices = []
+    cursor = 0
     model = model.to(device)
     model.eval()
 
     for batch_ids, batch in tqdm(encode_loader) if verbose else encode_loader:
-        lookup_indices.extend(batch_ids)
         with (
             torch.amp.autocast("cuda")
             if training_args.fp16 or training_args.bf16
@@ -69,15 +94,23 @@ def encode(
         ):
             with torch.no_grad():
                 for k, v in batch.items():
-                    batch[k] = v.to(device)
+                    batch[k] = v.to(device, non_blocking=pin_memory)
                 if data_args.encode_is_query:
                     model_output: EncoderOutput = model(query=batch)
-                    encoded.append(model_output.q_reps.cpu().detach().numpy())
+                    reps = model_output.q_reps
                 else:
                     model_output: EncoderOutput = model(passage=batch)
-                    encoded.append(model_output.p_reps.cpu().detach().numpy())
+                    reps = model_output.p_reps
+        reps = reps.cpu().detach().numpy()
+        if encoded is None:
+            encoded = np.empty((len(encode_dataset), reps.shape[1]), dtype=reps.dtype)
+        encoded[cursor : cursor + len(batch_ids)] = reps
+        cursor += len(batch_ids)
+        lookup_indices.extend(batch_ids)
 
-    return np.concatenate(encoded), lookup_indices
+    if encoded is None:
+        raise ValueError("No rows were encoded")
+    return encoded, lookup_indices
 
 
 def main(
@@ -98,6 +131,9 @@ def main(
         datefmt="%m/%d/%Y %H:%M:%S",
         level=logging.INFO if training_args.local_rank in [-1, 0] else logging.WARN,
     )
+
+    if training_args.dataloader_num_workers > 0:
+        os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
     tokenizer = AutoTokenizer.from_pretrained(
         model_args.tokenizer_name

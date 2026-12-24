@@ -193,6 +193,14 @@ class DataArguments:
     )
 
     encode_is_query: bool = field(default=False)
+
+    length_bucketing: bool = field(
+        default=False,
+        metadata={
+            "help": "Group encode batches by approximate text length to reduce padding waste. "
+        },
+    )
+
     encode_output_path: str = field(
         default=None, metadata={"help": "where to save the encode"}
     )

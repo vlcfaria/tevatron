@@ -3,6 +3,7 @@ import os
 import random
 from typing import List, Tuple
 
+import numpy as np
 from datasets import DatasetDict, load_dataset, load_from_disk
 from PIL import Image
 from torch.utils.data import Dataset
@@ -272,6 +273,23 @@ class MultiTrainDataset(Dataset):
             dataset.set_trainer(trainer)
 
 
+class LengthSortedBatchSampler:
+    """Yield batches ordered by approximate row length to reduce padding."""
+
+    def __init__(self, lengths: np.ndarray, batch_size: int):
+        if batch_size is None or batch_size <= 0:
+            raise ValueError(f"batch_size must be positive, got {batch_size}")
+        self.order = np.argsort(lengths, kind="stable")
+        self.batch_size = batch_size
+
+    def __iter__(self):
+        for start in range(0, len(self.order), self.batch_size):
+            yield self.order[start : start + self.batch_size].tolist()
+
+    def __len__(self):
+        return (len(self.order) + self.batch_size - 1) // self.batch_size
+
+
 class EncodeDataset(Dataset):
     """
     Dataset for encoding.
@@ -280,6 +298,7 @@ class EncodeDataset(Dataset):
 
     def __init__(self, data_args: DataArguments):
         self.data_args = data_args
+        self._text_lengths_cache = None
         self.encode_data = load_tevatron_dataset(
             self.data_args.dataset_name,
             config=self.data_args.dataset_config,
@@ -294,6 +313,62 @@ class EncodeDataset(Dataset):
                 num_shards=self.data_args.dataset_number_of_shards,
                 index=self.data_args.dataset_shard_index,
             )
+
+    def text_lengths(self):
+        """Approximate per-row character lengths used for length bucketing.
+
+        Computed in chunks directly from the Arrow-backed dataset so we do not
+        materialize the text column or pay a second tokenization pass. Exact
+        token lengths are still handled by the collator.
+        """
+        if self._text_lengths_cache is not None:
+            return self._text_lengths_cache
+
+        n = len(self.encode_data)
+        lengths = np.empty(n, dtype=np.int32)
+        columns = set(self.encode_data.column_names)
+        if self.data_args.encode_is_query:
+            prefix_len = len(self.data_args.query_prefix or "")
+            if "query_text" in columns:
+                text_col = "query_text"
+            elif "query" in columns:
+                text_col = "query"
+            elif "text" in columns:
+                text_col = "text"
+            else:
+                text_col = None
+            title_col = None
+        else:
+            prefix_len = len(self.data_args.passage_prefix or "")
+            text_col = "text" if "text" in columns else None
+            title_col = "title" if "title" in columns else None
+
+        # Count in chunks to avoid materializing
+        chunk_size = 65536
+        for start in range(0, n, chunk_size):
+            end = min(start + chunk_size, n)
+            size = end - start
+            batch = self.encode_data[start:end]
+            if text_col is not None:
+                chunk_lengths = np.fromiter(
+                    (len(t) if t else 0 for t in batch[text_col]),
+                    dtype=np.int32,
+                    count=size,
+                )
+            else:
+                chunk_lengths = np.zeros(size, dtype=np.int32)
+            if title_col is not None:
+                chunk_lengths += np.fromiter(
+                    (len(t) if t else 0 for t in batch[title_col]),
+                    dtype=np.int32,
+                    count=size,
+                )
+                chunk_lengths += 1  # separator between title and text
+            chunk_lengths += prefix_len
+            lengths[start:end] = chunk_lengths
+
+        self._text_lengths_cache = lengths
+        return lengths
 
     def __len__(self):
         return len(self.encode_data)
