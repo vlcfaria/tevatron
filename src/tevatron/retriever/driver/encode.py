@@ -101,6 +101,8 @@ def encode(
                 else:
                     model_output: EncoderOutput = model(passage=batch)
                     reps = model_output.p_reps
+        if reps.dtype == torch.bfloat16:
+            reps = reps.float()
         reps = reps.cpu().detach().numpy()
         if encoded is None:
             encoded = np.empty((len(encode_dataset), reps.shape[1]), dtype=reps.dtype)
